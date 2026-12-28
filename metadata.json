@@ -1,0 +1,8 @@
+{
+  "name": "Atlas PCP",
+  "description": "Sistema de Planejamento e Controle da Produção (PCP), MPS, MRP, OEE, Kanban e análise de gargalos industriais.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
