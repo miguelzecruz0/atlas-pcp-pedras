@@ -97,6 +97,68 @@ export function formatNum(n: number): string {
   return Number(n).toLocaleString('pt-BR', { maximumFractionDigits: 1 });
 }
 
+function safeFinite(n: number, fallback = 0): number {
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function clampText(value: string, maxLen: number): string {
+  return value.trim().slice(0, maxLen);
+}
+
+export function sanitizeCsvCell(value: string | number): string {
+  const str = String(value);
+  const needsPrefix =
+    typeof value === 'string' &&
+    /^[\t\r\n ]*[=+@-]/.test(str) &&
+    str.trim() !== '-';
+  const neutralized = needsPrefix ? `'${str}` : str;
+  return `"${neutralized.replace(/"/g, '""')}"`;
+}
+
+export function parseStoredState(raw: string): AtlasState | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    const candidate = parsed as Record<string, unknown>;
+    const requiredArrays = [
+      'demands',
+      'inv',
+      'ops',
+      'centers',
+      'daily',
+      'losses',
+      'rcs',
+      'actions',
+      'feed',
+    ] as const;
+
+    for (const key of requiredArrays) {
+      if (!Array.isArray(candidate[key])) return null;
+    }
+
+    if (
+      typeof candidate.nextOp !== 'number' ||
+      !Number.isFinite(candidate.nextOp) ||
+      typeof candidate.nextRc !== 'number' ||
+      !Number.isFinite(candidate.nextRc) ||
+      typeof candidate.nextPed !== 'number' ||
+      !Number.isFinite(candidate.nextPed)
+    ) {
+      return null;
+    }
+
+    if ((candidate.centers as unknown[]).length === 0) {
+      return null;
+    }
+
+    return candidate as unknown as AtlasState;
+  } catch {
+    return null;
+  }
+}
+
 export function createSeedState(baseDate?: Date): AtlasState {
   const d = (offset: number) => addDays(offset, baseDate);
   return {
@@ -366,9 +428,9 @@ export function createOrderWithMRP(
   if (!p) throw new Error(`Produto desconhecido: ${input.prod}`);
   const opNum = next.nextOp++;
   const opId = `OP-${opNum}`;
-  const qty = Math.max(1, Math.round(input.qty));
-  const client = input.client.trim() || 'Interno';
-  const lot = input.lot?.trim() || `BL-${opNum - 400} · Tom Padrão`;
+  const qty = Math.max(1, Math.round(safeFinite(input.qty, 1)));
+  const client = clampText(input.client, 120) || 'Interno';
+  const lot = clampText(input.lot ?? '', 80) || `BL-${opNum - 400} · Tom Padrão`;
 
   next.ops.unshift({
     id: opId,
@@ -438,8 +500,8 @@ export function saveOrderReport(
   const o = next.ops.find((x) => x.id === input.id);
   if (!o) return state;
 
-  const nextGood = Math.max(0, Math.min(o.qty, input.good));
-  const nextScrap = Math.max(0, input.scrap);
+  const nextGood = Math.max(0, Math.min(o.qty, safeFinite(input.good, o.good)));
+  const nextScrap = Math.max(0, safeFinite(input.scrap, o.scrap));
   const deltaScrap = Math.max(0, nextScrap - o.scrap);
 
   o.good = nextGood;
@@ -476,8 +538,8 @@ export function createCommercialDemand(
 ): { nextState: AtlasState; pedId: string } {
   const next = cloneState(state);
   const pedId = `PED-${next.nextPed++}`;
-  const client = input.client.trim() || 'Novo Cliente';
-  const qty = Math.max(1, Math.round(input.qty));
+  const client = clampText(input.client, 120) || 'Novo Cliente';
+  const qty = Math.max(1, Math.round(safeFinite(input.qty, 1)));
   next.demands.push({ id: pedId, client, prod: input.prod, qty, due: input.due });
   next.feed.unshift({
     sec: 'Comercial',
@@ -495,7 +557,7 @@ export function applyStockMovement(
   const item = next.inv.find((i) => i.code === input.code);
   if (!item) return state;
 
-  const q = Math.max(0, input.qty);
+  const q = Math.max(0, safeFinite(input.qty, 0));
   if (input.opType === 'in') item.qty = Math.round((item.qty + q) * 10) / 10;
   else if (input.opType === 'out') item.qty = Math.max(0, Math.round((item.qty - q) * 10) / 10);
   else item.qty = Math.round(q * 10) / 10;
@@ -503,7 +565,7 @@ export function applyStockMovement(
   const symbol = input.opType === 'in' ? '+' : input.opType === 'out' ? '−' : '=';
   next.feed.unshift({
     sec: 'Estoque',
-    text: `Ajuste (${symbol}${q} ${item.unit}) em ${item.name}. ${input.note.trim()}`.trim(),
+    text: `Ajuste (${symbol}${q} ${item.unit}) em ${item.name}. ${clampText(input.note, 240)}`.trim(),
     time: 'Agora',
   });
   return next;
@@ -616,11 +678,11 @@ export function addKaizenAction(
   const next = cloneState(state);
   next.actions.unshift({
     id: Date.now(),
-    what: input.what.trim(),
-    why: input.why.trim() || 'Redução de perdas',
-    sec: input.sec,
-    owner: input.owner.trim() || 'PCP',
-    gain: input.gain.trim() || 'A medir',
+    what: clampText(input.what, 160),
+    why: clampText(input.why, 200) || 'Redução de perdas',
+    sec: clampText(input.sec, 60),
+    owner: clampText(input.owner, 80) || 'PCP',
+    gain: clampText(input.gain, 80) || 'A medir',
     status: 'Planejada',
   });
   return next;
@@ -632,7 +694,7 @@ export function addSectorNote(
   msg: string,
 ): AtlasState {
   const next = cloneState(state);
-  next.feed.unshift({ sec, text: msg.trim(), time: 'Agora' });
+  next.feed.unshift({ sec, text: clampText(msg, 400), time: 'Agora' });
   return next;
 }
 
@@ -656,7 +718,7 @@ export function buildOPsCsvContent(state: AtlasState): string {
       o.status,
     ]);
   }
-  return '\uFEFF' + rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n');
+  return '\uFEFF' + rows.map((r) => r.map((v) => sanitizeCsvCell(v)).join(';')).join('\r\n');
 }
 
 export function buildInventoryCsvContent(state: AtlasState): string {
@@ -676,5 +738,5 @@ export function buildInventoryCsvContent(state: AtlasState): string {
       i.min,
     ]);
   }
-  return '\uFEFF' + rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n');
+  return '\uFEFF' + rows.map((r) => r.map((v) => sanitizeCsvCell(v)).join(';')).join('\r\n');
 }

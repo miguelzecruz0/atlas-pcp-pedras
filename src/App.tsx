@@ -37,6 +37,7 @@ import {
   cycleActionStatus,
   generateBatchMRP,
   moveOPStatus,
+  parseStoredState,
   removeOrder,
   saveOrderReport,
 } from './pcp/engine';
@@ -53,7 +54,8 @@ function loadInitialState(): AtlasState {
   try {
     const raw = localStorage.getItem(STORE_KEY);
     if (raw) {
-      return JSON.parse(raw) as AtlasState;
+      const validated = parseStoredState(raw);
+      if (validated) return validated;
     }
   } catch {
     // Fallback to seed state if storage is unavailable or corrupted

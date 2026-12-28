@@ -4,6 +4,7 @@ import { DEMO_STEPS, getStepLiveSnapshot, simulateShiftPulse } from './demoTour'
 import {
   advanceRequisition,
   applyStockMovement,
+  buildOPsCsvContent,
   computeDemandRows,
   computeMetrics,
   computeReservedQty,
@@ -12,6 +13,8 @@ import {
   createSeedState,
   generateBatchMRP,
   moveOPStatus,
+  parseStoredState,
+  sanitizeCsvCell,
 } from './engine';
 
 const FIXED_BASE = new Date('2026-12-21T12:00:00');
@@ -133,4 +136,44 @@ test('interactive demo steps cover 6 distinct views, simulateShiftPulse, and liv
     const snap = getStepLiveSnapshot(step.id, state, { smed: 0, scrapRed: 0, extraCap: 0 });
     assert.ok(snap.length > 10);
   }
+});
+
+test('CSV export neutralizes spreadsheet formula prefixes while keeping numbers and plain dashes intact', () => {
+  assert.equal(sanitizeCsvCell('=SUM(A1:A2)'), '"\'=SUM(A1:A2)"');
+  assert.equal(sanitizeCsvCell(' +1+1'), '"\' +1+1"');
+  assert.equal(sanitizeCsvCell('@SUM(1,2)'), '"\'@SUM(1,2)"');
+  assert.equal(sanitizeCsvCell('-2+3'), '"\'-2+3"');
+  assert.equal(sanitizeCsvCell('-'), '"-"');
+  assert.equal(sanitizeCsvCell(-15), '"-15"');
+
+  const seed = createSeedState(FIXED_BASE);
+  const { nextState } = createOrderWithMRP(
+    seed,
+    {
+      prod: 'PA-001',
+      qty: Number.NaN,
+      client: '=HYPERLINK("https://example.com","Clique")',
+      due: '2026-12-28',
+      prio: 'Normal',
+      autoRC: false,
+      lot: '+LOTE-1',
+    },
+    FIXED_BASE,
+  );
+  assert.equal(nextState.ops[0].qty, 1);
+  const csv = buildOPsCsvContent(nextState);
+  assert.ok(csv.includes('"\'=HYPERLINK(""https://example.com"",""Clique"")"'));
+  assert.ok(csv.includes('"\'+LOTE-1"'));
+});
+
+test('parseStoredState accepts valid state and rejects corrupted or incomplete payloads', () => {
+  const validJson = JSON.stringify(createSeedState(FIXED_BASE));
+  assert.ok(parseStoredState(validJson) !== null);
+
+  assert.equal(parseStoredState('{invalid json'), null);
+  assert.equal(parseStoredState('null'), null);
+  assert.equal(parseStoredState('[]'), null);
+  assert.equal(parseStoredState(JSON.stringify({ ops: [] })), null);
+  const emptyCenters = { ...createSeedState(FIXED_BASE), centers: [] };
+  assert.equal(parseStoredState(JSON.stringify(emptyCenters)), null);
 });
